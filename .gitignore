@@ -1,0 +1,47 @@
+# Python / bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Ambientes virtuais
+venv/
+.venv/
+env/
+
+# Testes e cobertura
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Segredos
+.env
+.env.*
+!.env.example
+
+# Banco de dados e store vetorial (gerados em runtime)
+db_docs/
+*.sqlite3
+*.db
+
+# Arquivos enviados via upload
+uploaded_files/
+
+# Logs
+*.log
+
+# Type checkers / linters
+.mypy_cache/
+.ruff_cache/
+
+# IDE / Sistema operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
