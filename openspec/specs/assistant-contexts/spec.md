@@ -68,12 +68,12 @@ O sistema SHALL permitir remover apenas contextos não padrão, marcando-os como
 
 ### Requirement: Seed de contextos iniciais
 
-O sistema SHALL criar, de forma idempotente, os contextos iniciais `erp`, `specs-sdd`, `estudos`, `suporte` e `audio-reunioes`, cada um com persona e modelo padrão próprios.
+O sistema SHALL criar, de forma idempotente, os contextos iniciais `erp`, `specs-sdd`, `estudos`, `suporte` e `audio-reunioes`, cada um com persona própria e modelo inicial herdado de `OLLAMA_MODEL`, sem fixar um nome de modelo hardcoded.
 
 #### Scenario: Inicialização em banco vazio
 
-- **WHEN** a aplicação é inicializada pela primeira vez
-- **THEN** os cinco contextos iniciais existem e o contexto `erp` está marcado como padrão
+- **WHEN** a aplicação é inicializada pela primeira vez com `OLLAMA_MODEL` configurado
+- **THEN** os cinco contextos iniciais existem com o modelo igual a `OLLAMA_MODEL` e o contexto `erp` está marcado como padrão
 
 #### Scenario: Inicialização repetida
 

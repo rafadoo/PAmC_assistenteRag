@@ -23,6 +23,7 @@ htmlcov/
 db_docs/
 *.sqlite3
 *.db
+migration_report.json
 
 # Arquivos enviados via upload
 uploaded_files/
@@ -40,8 +41,13 @@ uploaded_files/
 .DS_Store
 Thumbs.db
 
-# Build / packaging
-build/
+# Build / packaging (apenas na raiz; o componente de token em
+# frontend/components/token_storage/build/ é asset versionado)
+/build/
 dist/
 *.egg-info/
 .eggs/
+
+# Capturas de tela usadas na documentação são versionadas
+!chat.png
+!doc.png

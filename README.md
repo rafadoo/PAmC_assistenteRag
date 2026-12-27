@@ -24,16 +24,19 @@ Defina as variáveis no `.env` (nunca versionado) ou no ambiente:
 | `API_TOKEN` | Token Bearer obrigatório (falha na inicialização se ausente) |
 | `DATABASE_URL` | URL SQLAlchemy do PostgreSQL, ex.: `postgresql+psycopg://user:senha@host:5432/db` |
 | `OLLAMA_HOST` | Endereço base do Ollama |
-| `OLLAMA_MODEL` | Modelo padrão de chat |
+| `OLLAMA_MODEL` | Modelo padrão efetivo de chat: prevalece sobre o `model` salvo no contexto; `model` informado na requisição é exceção explícita |
 | `EMBEDDING_MODEL` | Modelo de embeddings (padrão: `nomic-embed-text`) |
 | `DEFAULT_CONTEXT_ID` | Contexto usado quando `context_id` é omitido (padrão: `erp`) |
 | `DEFAULT_K` | Quantidade padrão de chunks recuperados |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Tamanho e sobreposição dos chunks |
 | `MAX_UPLOAD_MB` | Tamanho máximo de arquivo enviado |
-| `OLLAMA_TIMEOUT_S` | Timeout das chamadas externas |
+| `OLLAMA_TIMEOUT_S` | Timeout das chamadas externas (padrão: `900` segundos) |
+| `API_TIMEOUT_S` | Timeout das chamadas do frontend (padrão: `960` segundos; recomendado `> OLLAMA_TIMEOUT_S`) |
 | `WHISPER_MODEL` | Modelo local do Whisper |
 | `UPLOAD_DIR` | Diretório dos arquivos persistidos |
 | `MIGRATION_REPORT_PATH` | Caminho do relatório da migração do Chroma |
+
+A configuração é carregada na inicialização e mantida em cache: após alterar `.env`, **reinicie o servidor** (`uvicorn`) e confirme o modelo ativo em `GET /health` (`default_model`).
 
 ## Banco de dados
 
@@ -57,9 +60,41 @@ Documentação interativa: `http://localhost:8000/docs`. Health check público: 
 
 Todas as demais rotas exigem `Authorization: Bearer <API_TOKEN>`.
 
+## Frontend (Streamlit)
+
+Instale as dependências do frontend no mesmo venv:
+
+```bash
+./venv/bin/pip install -r frontend/requirements.txt
+```
+
+Inicie a interface com a API já em execução:
+
+```bash
+API_BASE_URL=http://127.0.0.1:8000 ./venv/bin/streamlit run frontend/app.py --server.port 8501
+```
+
+Abra `http://localhost:8501` e informe o token na barra lateral. Não é necessário definir `PYTHONPATH` nem qualquer outra variável para importar o pacote `frontend` — o próprio script ajusta o caminho de importação. O token é reutilizado em todas as chamadas e restaurado do navegador após recarregar a página. A aplicação tem três áreas:
+
+- **Chat**: escolha do assistente, sessão/usuário, campo de conversa, resposta com streaming progressivo, botão **Nova conversa** e histórico.
+- **Documentos**: upload textual e de arquivos com indicador de processamento, listagem em tabela com paginação e tags, busca com score, edição, remoção com confirmação e download.
+- **Contextos**: cartões com persona/modelo, criação e edição com validação, remoção lógica de assistentes.
+
+### Capturas de tela
+
+**Chat** — resposta em Markdown estruturado (títulos, listas, negrito e bloco de código):
+
+![Tela do chat](chat.png)
+
+**Aba Documentos** — listagem paginada, filtro por tags e contagem do contexto:
+
+![Aba Documentos](doc.png)
+
+`API_BASE_URL` tem como padrão `http://127.0.0.1:8000`. `API_TIMEOUT_S` define o timeout das chamadas do frontend (padrão `960` segundos); recomenda-se mantê-lo **maior que `OLLAMA_TIMEOUT_S`** (padrão `900` segundos) para não interromper respostas longas antes do modelo terminar. Se a porta 8501 estiver ocupada, use outra, por exemplo `--server.port 8502`.
+
 ## Contextos e assistentes
 
-Cada contexto isola persona (`system_prompt`), modelo, base documental, histórico e cache. Quando `context_id` não é informado, usa-se o padrão `erp`; um contexto inexistente ou inativo retorna 404 (sem fallback).
+Cada contexto isola persona (`system_prompt`), base documental, histórico e cache. O modelo efetivo segue a precedência `model` da requisição > `OLLAMA_MODEL` do `.env` > `model` salvo no contexto (fallback quando o ambiente não define modelo); os contextos iniciais são criados com `OLLAMA_MODEL`. Quando `context_id` não é informado, usa-se o padrão `erp`; um contexto inexistente ou inativo retorna 404 (sem fallback).
 
 | Método | Rota | Finalidade |
 | --- | --- | --- |
@@ -93,8 +128,8 @@ Textos longos são divididos em chunks com sobreposição e metadados de documen
 | Método | Rota | Finalidade |
 | --- | --- | --- |
 | `POST` | `/chat/ask` | Resposta completa com RAG e cache |
-| `POST` | `/chat/ask-stream` | Streaming de texto (`text/plain`) |
-| `POST` | `/chat/ask-stream-sse` | Streaming SSE (`data: <token>\n\n`) |
+| `POST` | `/chat/ask-stream` | Streaming de Markdown (`text/markdown; charset=utf-8`) |
+| `POST` | `/chat/ask-stream-sse` | Streaming SSE (`data: <json-string>\n\n`) |
 | `GET` | `/chat/history/{session_id}` | Histórico persistido (`context_id` opcional) |
 
 Corpo de `/chat/ask`:
@@ -109,7 +144,9 @@ Corpo de `/chat/ask`:
 }
 ```
 
-O prompt combina a persona do contexto e apenas os trechos recuperados daquele contexto. O cache usa chave com contexto, sessão, pergunta normalizada, modelo e versão da base; qualquer mudança documental invalida a entrada.
+O prompt combina a persona do contexto, apenas os trechos recuperados daquele contexto (com `title` e `source_page` quando disponíveis) e a diretriz de formatação em Markdown estruturado. O cache usa chave com contexto, sessão, pergunta normalizada, modelo, versão da base e versão do prompt; qualquer mudança documental ou de formatação invalida a entrada.
+
+Em `/chat/ask-stream-sse`, cada token é emitido como string JSON no campo `data:` — por exemplo, `data: "## Resumo\\n\\n- **item**"\n\n` — para preservar integralmente quebras de linha, espaços e Unicode. Esse formato é **BREAKING** para consumidores externos que esperavam `data: <texto>`; backend e frontend devem ser implantados juntos.
 
 ## Migração do Chroma
 
@@ -128,7 +165,7 @@ Registros vazios ou com arquivo inexistente são ignorados e listados no relató
 ./venv/bin/python -m pytest -q
 ```
 
-Os testes usam PostgreSQL/pgvector real. Para subir um banco de teste local:
+Os testes usam PostgreSQL/pgvector real e **nunca** herdam `DATABASE_URL` do ambiente: o `tests/conftest.py` lê `TEST_DATABASE_URL` e sobrescreve `DATABASE_URL` no processo de teste antes de importar a aplicação. Sem `TEST_DATABASE_URL`, o padrão é `postgresql+psycopg://test@127.0.0.1:55432/fastapi_chat_test`. Para subir esse banco de teste local:
 
 ```bash
 docker run -d --name fastapi-chat-test-db \
@@ -136,7 +173,7 @@ docker run -d --name fastapi-chat-test-db \
   -e POSTGRES_DB=fastapi_chat_test -p 55432:5432 pgvector/pgvector:pg16
 ```
 
-Defina `TEST_DATABASE_URL` para apontar para outro banco. Integrações externas (Ollama/Whisper) são simuladas nos testes.
+Para usar outro banco, defina `TEST_DATABASE_URL` (não `DATABASE_URL`). Antes de qualquer `drop_all()`/`create_all()`, um guard confirma que o alvo tem host local (`127.0.0.1` ou `localhost`) **e** porta `55432` **ou** nome terminado em `_test`; caso contrário a execução é abortada sem DDL e sem expor credenciais na mensagem. Integrações externas (Ollama/Whisper) são simuladas nos testes.
 
 ## Estrutura
 
@@ -152,6 +189,7 @@ app/
   routers/           # /contexts, /docs, /chat, /health
 alembic/             # migrações de schema
 scripts/             # migração Chroma -> pgvector
+frontend/            # aplicação Streamlit (api_client, páginas, componentes)
 tests/               # pytest com banco real e integrações mockadas
 openspec/specs/      # especificações consolidadas por capability
 openspec/changes/archive/  # change concluída e arquivada

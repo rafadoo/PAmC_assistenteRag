@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends
@@ -43,7 +44,9 @@ async def ask_question_stream(
     req: AskRequest,
     service: ChatService = Depends(_service),
 ) -> StreamingResponse:
-    return StreamingResponse(service.stream(req), media_type="text/plain")
+    return StreamingResponse(
+        service.stream(req), media_type="text/markdown; charset=utf-8"
+    )
 
 
 @router.post("/ask-stream-sse")
@@ -53,7 +56,7 @@ async def ask_sse(
 ) -> StreamingResponse:
     async def events() -> AsyncIterator[str]:
         async for token in service.stream(req):
-            yield f"data: {token}\n\n"
+            yield f"data: {json.dumps(token, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream")
 

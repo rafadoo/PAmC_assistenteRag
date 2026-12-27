@@ -26,6 +26,36 @@ def test_seed_is_idempotent_and_preserves_customization(db_session):
     assert context.system_prompt == "Prompt personalizado"
 
 
+def test_seed_uses_settings_model_and_preserves_customization(db_session):
+    from app.config import Settings
+
+    settings = Settings(
+        api_token="test-token",
+        database_url=str(db_session.get_bind().url),
+        ollama_model="modelo-do-env:latest",
+    )
+    seed_contexts(lambda: SessionLocal(), settings)
+
+    contexts = db_session.scalars(select(Context)).all()
+    assert {context.slug for context in contexts} == {
+        "erp",
+        "specs-sdd",
+        "estudos",
+        "suporte",
+        "audio-reunioes",
+    }
+    assert all(context.model == "modelo-do-env:latest" for context in contexts)
+
+    estudos = db_session.scalar(select(Context).where(Context.slug == "estudos"))
+    estudos.model = "modelo-personalizado:latest"
+    db_session.commit()
+
+    seed_contexts(lambda: SessionLocal(), settings)
+    assert db_session.scalar(select(func.count()).select_from(Context)) == 5
+    db_session.refresh(estudos)
+    assert estudos.model == "modelo-personalizado:latest"
+
+
 def test_fallback_to_default_context(db_session):
     seed_contexts(lambda: SessionLocal())
     assert ContextService(db_session).resolve(None).slug == "erp"

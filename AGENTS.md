@@ -21,6 +21,7 @@
 
 ## Convenções e Restrições
 - Nunca exponha ou altere segredos, tokens ou arquivos `.env`.
+- DDL destrutivo (`drop_all`/`create_all`) só é permitido na fixture de testes protegida (`tests/conftest.py`, com validação do alvo); operações destrutivas manuais exigem validação prévia do host/porta/banco de destino, sem expor credenciais em mensagens ou logs.
 - Mantenha funções pequenas, tipagem explícita e tratamento de erro claro em endpoints e I/O.
 - Ao mexer em rotas assíncronas ou chamadas externas (Ollama, banco, Whisper), evite bloquear o event loop sem necessidade.
 - Sempre que alterar endpoints ou modelos de dados, indique quais testes ou verificações devem ser rodados.

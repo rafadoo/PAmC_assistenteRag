@@ -6,8 +6,11 @@ import asyncio
 import os
 
 os.environ.setdefault("API_TOKEN", "test-token")
-os.environ.setdefault(
-    "DATABASE_URL", "postgresql+psycopg://test@127.0.0.1:55432/fastapi_chat_test"
+# Aplicada antes de qualquer import de apiERP/app.config/app.infra.db para que o
+# engine congelado no import aponte sempre para o banco isolado de testes.
+os.environ["DATABASE_URL"] = (
+    os.getenv("TEST_DATABASE_URL")
+    or "postgresql+psycopg://test@127.0.0.1:55432/fastapi_chat_test"
 )
 os.environ.setdefault("OLLAMA_HOST", "http://127.0.0.1:9")
 os.environ.setdefault("OLLAMA_MODEL", "llama3")
@@ -20,7 +23,7 @@ from uuid import UUID  # noqa: E402
 import pytest  # noqa: E402
 from fastapi import Depends  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import Engine, text  # noqa: E402
 
 from apiERP import app  # noqa: E402
 from app.config import get_settings  # noqa: E402
@@ -35,9 +38,30 @@ def isolated_upload_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "upload_dir", str(tmp_path / "uploads"))
 
 
+def assert_test_database(engine: Engine) -> None:
+    """Bloqueia DDL destrutivo quando o engine não aponta para banco de teste local.
+
+    A mensagem expõe apenas host, porta e nome do banco, nunca credenciais.
+    """
+    url = engine.url
+    host = url.host
+    port = url.port
+    database = url.database
+    is_local_host = host in {"127.0.0.1", "localhost"}
+    is_test_target = port == 55432 or bool(database and database.endswith("_test"))
+    if not (is_local_host and is_test_target):
+        raise RuntimeError(
+            "DDL destrutivo bloqueado: alvo não é um banco de teste local "
+            f"(host={host!r}, porta={port!r}, banco={database!r}). "
+            "Configure TEST_DATABASE_URL para um banco local na porta 55432 "
+            "ou com nome terminado em _test."
+        )
+
+
 @pytest.fixture
 def db_session():
     """Banco isolado por teste, com schema criado do zero."""
+    assert_test_database(engine)
     with engine.connect() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         connection.commit()
@@ -75,18 +99,21 @@ class FakeLLM:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.models: list[str | None] = []
         self.answers: list[str] = []
         self.stream_started = asyncio.Event()
         self.stream_gate: asyncio.Event | None = None
 
     async def ask(self, prompt: str, model: str | None = None) -> str:
         self.calls.append(prompt)
+        self.models.append(model)
         answer = f"resposta-{len(self.calls)}"
         self.answers.append(answer)
         return answer
 
     async def stream(self, prompt: str, model: str | None = None):
         self.calls.append(prompt)
+        self.models.append(model)
         yield "res"
         self.stream_started.set()
         if self.stream_gate is not None:

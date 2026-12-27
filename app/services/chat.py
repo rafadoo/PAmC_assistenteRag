@@ -16,7 +16,7 @@ from app.infra.models import ChatMessage, ChatSession, Context, ResponseCache
 from app.infra.vector_repo import VectorRepository
 from app.schemas import AskRequest, AskResponse, HistoryResponse, MessageResponse
 from app.services.contexts import ContextService
-from app.services.llm import OllamaClient, build_prompt
+from app.services.llm import PROMPT_VERSION, OllamaClient, build_prompt
 
 
 class ChatService:
@@ -48,6 +48,7 @@ class ChatService:
                 self._normalize_question(question),
                 model,
                 context.corpus_version,
+                PROMPT_VERSION,
             ],
             ensure_ascii=False,
         )
@@ -57,7 +58,7 @@ class ChatService:
         self, req: AskRequest, use_cache: bool
     ) -> tuple[Context, str, str | None, str, str | None]:
         context = ContextService(self.db, self.settings).resolve(req.context_id)
-        model = req.model or context.model or self.settings.ollama_model
+        model = req.model or self.settings.ollama_model or context.model
         key = self._cache_key(context, req.session_id, req.question, model)
         cached = None
         if use_cache:

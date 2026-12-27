@@ -14,16 +14,30 @@ from app.infra.models import Context
 from app.infra.vector_repo import SearchHit
 
 
+PROMPT_VERSION = "markdown-formatting-v1"
+MARKDOWN_FORMAT_INSTRUCTION = (
+    "Formate a resposta em Markdown estruturado, usando títulos, listas, "
+    "negrito e blocos de código quando fizer sentido."
+)
+
+
 def build_prompt(context: Context, question: str, hits: list[SearchHit]) -> str:
     """Monta o prompt com persona, contexto recuperado e restrição de fonte."""
-    trechos = "\n".join(hit.content for hit in hits)
+    trechos: list[str] = []
+    for hit in hits:
+        origem = [f"Título: {hit.title}"]
+        source_page = getattr(hit, "source_page", None)
+        if source_page is not None:
+            origem.append(f"Página: {source_page}")
+        trechos.append(" | ".join(origem) + "\n" + hit.content)
     return (
         f"{context.system_prompt}\n\n"
         "Use APENAS as informações abaixo para responder. "
         "Se a resposta não estiver na base, diga que não sabe.\n"
+        f"{MARKDOWN_FORMAT_INSTRUCTION}\n"
         "---\n"
-        f"{trechos}\n"
-        "---\n"
+        + "\n\n".join(trechos)
+        + "\n---\n"
         f"Pergunta: {question}\n"
     )
 

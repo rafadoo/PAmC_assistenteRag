@@ -20,7 +20,6 @@ DEFAULT_CONTEXTS: tuple[dict[str, object], ...] = (
         "slug": "erp",
         "name": "Assistente ERP",
         "system_prompt": "Você é um assistente do ERP.",
-        "model": "llama3",
         "is_default": True,
     },
     {
@@ -30,7 +29,6 @@ DEFAULT_CONTEXTS: tuple[dict[str, object], ...] = (
             "Você é um assistente de engenharia de software especializado em "
             "Spec-Driven Development, OpenSpec e arquitetura de APIs."
         ),
-        "model": "llama3",
     },
     {
         "slug": "estudos",
@@ -39,7 +37,6 @@ DEFAULT_CONTEXTS: tuple[dict[str, object], ...] = (
             "Você é um tutor de estudos que explica conceitos de forma didática "
             "e progressiva, com exemplos práticos."
         ),
-        "model": "llama3",
     },
     {
         "slug": "suporte",
@@ -48,7 +45,6 @@ DEFAULT_CONTEXTS: tuple[dict[str, object], ...] = (
             "Você é um assistente de suporte técnico, objetivo e focado em "
             "resolver problemas em etapas verificáveis."
         ),
-        "model": "llama3",
     },
     {
         "slug": "audio-reunioes",
@@ -57,7 +53,6 @@ DEFAULT_CONTEXTS: tuple[dict[str, object], ...] = (
             "Você é um assistente de reuniões que resume transcrições, destaca "
             "decisões, pendências e responsáveis."
         ),
-        "model": "llama3",
     },
 )
 
@@ -163,7 +158,7 @@ def seed_contexts(
                     slug=slug,
                     name=str(spec["name"]),
                     system_prompt=str(spec["system_prompt"]),
-                    model=str(spec["model"]),
+                    model=str(spec.get("model") or settings.ollama_model),
                     is_default=bool(spec.get("is_default", False)),
                     is_active=True,
                     retrieval_k=settings.default_k,
