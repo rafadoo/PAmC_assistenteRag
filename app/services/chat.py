@@ -71,7 +71,8 @@ class ChatService:
             return context, model, None, key, cached
 
         hits = self.vectors.search(context.id, req.question, k=context.retrieval_k)
-        return context, model, build_prompt(context, req.question, hits), key, None
+        prompt = build_prompt(context, req.question, hits, self.settings)
+        return context, model, prompt, key, None
 
     def _save_cache(
         self, context: Context, key: str, req: AskRequest, model: str, answer: str
@@ -137,16 +138,19 @@ class ChatService:
         )
 
     async def stream(self, req: AskRequest) -> AsyncIterator[str]:
-        context, model, prompt, _, _ = await run_in_threadpool(
-            self._prepare, req, False
-        )
-        if prompt is None:
-            raise AppError(500, "Não foi possível montar o prompt")
-        collected: list[str] = []
-        async for token in self.llm.stream(prompt, model):
-            collected.append(token)
-            yield token
-        await run_in_threadpool(self._save_history, context, req, "".join(collected))
+        try:
+            context, model, prompt, _, _ = await run_in_threadpool(
+                self._prepare, req, False
+            )
+            if prompt is None:
+                raise AppError(500, "Não foi possível montar o prompt")
+            collected: list[str] = []
+            async for token in self.llm.stream(prompt, model):
+                collected.append(token)
+                yield token
+            await run_in_threadpool(self._save_history, context, req, "".join(collected))
+        finally:
+            self.db.close()
 
     def history(self, session_id: str, context_id: str | None) -> HistoryResponse:
         context = ContextService(self.db, self.settings).resolve(context_id)

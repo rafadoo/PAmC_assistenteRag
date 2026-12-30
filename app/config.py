@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     api_token: str = Field(min_length=1)
     database_url: str = Field(min_length=1)
     ollama_host: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen3:30b"
+    ollama_model: str = "qwen3.5:9b"
     embedding_model: str = "nomic-embed-text"
     embedding_dim: int = 768
     default_context_id: str = "erp"
@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     chunk_overlap: int = 150
     max_upload_mb: int = 20
     ollama_timeout_s: float = 900.0
+    ollama_num_ctx: int = Field(default=8192, ge=1024)
+    ollama_num_predict: int = Field(default=2048, ge=1)
+    ollama_think: bool = False
     whisper_model: str = "base"
     upload_dir: str = "uploaded_files"
     migration_report_path: str = "migration_report.json"
@@ -50,6 +53,14 @@ class Settings(BaseSettings):
         if value < 0 or value >= size:
             raise ValueError("chunk_overlap deve ser menor que chunk_size")
         return value
+
+    @model_validator(mode="after")
+    def validate_generation_budget(self) -> "Settings":
+        if self.ollama_num_predict + 512 >= self.ollama_num_ctx:
+            raise ValueError(
+                "ollama_num_predict deve deixar margem de 512 tokens em ollama_num_ctx"
+            )
+        return self
 
     @property
     def max_upload_bytes(self) -> int:

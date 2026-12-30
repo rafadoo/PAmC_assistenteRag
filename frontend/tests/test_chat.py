@@ -86,3 +86,40 @@ def test_history_is_scoped_to_selected_context():
     historicos = [payload for method, payload in fake.calls if method == "history"]
     assert historicos[-1]["context_id"] == "specs-sdd"
     assert any("mensagem de specs-sdd" in item.value for item in at.markdown)
+
+
+def test_full_history_is_displayed_without_twenty_message_limit():
+    class LongHistoryClient(FakeApiClient):
+        def history(self, session_id, context_id=None):
+            super().history(session_id, context_id)
+            mensagens = [
+                {"role": "user" if i % 2 == 0 else "assistant", "text": f"mensagem-{i:02d}"}
+                for i in range(25)
+            ]
+            return {
+                "session_id": session_id,
+                "context_id": context_id or "erp",
+                "messages": mensagens,
+            }
+
+    at = _run(LongHistoryClient())
+    assert not at.exception
+    textos = [item.value for item in at.markdown]
+    assert "mensagem-00" in textos
+    assert "mensagem-24" in textos
+    assert len([t for t in textos if t.startswith("mensagem-")]) == 25
+
+
+def test_partial_stream_error_clears_fragment():
+    class PartialErrorClient(FakeApiClient):
+        def ask_stream(self, payload):
+            self.calls.append(("ask_stream", payload))
+            yield "fragmento-incompleto-"
+            raise ApiError(502, "Resposta incompleta do modelo")
+
+    at = _run(PartialErrorClient())
+    at.chat_input[0].set_value("Pergunta").run()
+
+    assert any("Resposta incompleta do modelo" in item.value for item in at.error)
+    assert not any("fragmento-incompleto-" in item.value for item in at.markdown)
+

@@ -125,3 +125,31 @@ def test_ollama_timeout_and_upstream_error_are_mapped():
     with pytest.raises(AppError) as upstream:
         asyncio.run(client.ask("prompt"))
     assert upstream.value.status_code == 502
+
+
+def test_generation_budget_settings_defaults_and_overrides(monkeypatch):
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    base = {"_env_file": None, "api_token": "x", "database_url": "postgresql://localhost/db"}
+    defaults = Settings(**base)
+    assert (
+        defaults.ollama_num_ctx,
+        defaults.ollama_num_predict,
+        defaults.ollama_think,
+    ) == (8192, 2048, False)
+
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "24576")
+    monkeypatch.setenv("OLLAMA_NUM_PREDICT", "3072")
+    monkeypatch.setenv("OLLAMA_THINK", "true")
+    custom = Settings(**base)
+    assert (
+        custom.ollama_num_ctx,
+        custom.ollama_num_predict,
+        custom.ollama_think,
+    ) == (24576, 3072, True)
+
+    with pytest.raises(ValidationError):
+        Settings(**base, ollama_num_ctx=1024, ollama_num_predict=1024)
+

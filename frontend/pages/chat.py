@@ -32,7 +32,7 @@ def render(client) -> None:
     mensagens = historico.get("messages", [])
     if not mensagens:
         st.info("Nenhuma mensagem nesta sessão/contexto. Envie uma pergunta abaixo.")
-    for mensagem in mensagens[-20:]:
+    for mensagem in mensagens:
         with st.chat_message(mensagem["role"]):
             st.markdown(mensagem["text"])
 
@@ -58,5 +58,6 @@ def render(client) -> None:
                 progress.empty()
                 st.rerun()
             except ApiError as exc:
+                placeholder.empty()
                 progress.empty()
                 st.error(exc.detail)

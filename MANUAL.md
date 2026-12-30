@@ -123,6 +123,9 @@ DATABASE_URL=... API_TOKEN=... ./venv/bin/python scripts/migrate_chroma_to_pg.py
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` | Divisão de texto em contextos novos (`overlap < size`) |
 | `MAX_UPLOAD_MB` | `20` | Limite de upload (`max_upload_bytes`) |
 | `OLLAMA_TIMEOUT_S` | `900.0` | Timeout do cliente `httpx` para `/api/chat` (connect/read/write/pool) |
+| `OLLAMA_NUM_CTX` | `8192` | `options.num_ctx` enviado ao Ollama; deve deixar margem para `OLLAMA_NUM_PREDICT` + 512 tokens |
+| `OLLAMA_NUM_PREDICT` | `2048` | `options.num_predict` enviado ao Ollama (limite de geração) |
+| `OLLAMA_THINK` | `false` | Campo `think` do `/api/chat`; `true` habilita raciocínio (consome janela de contexto) |
 | `WHISPER_MODEL` | `base` | Modelo local de transcrição de áudio |
 | `UPLOAD_DIR` | `uploaded_files` | Diretório dos arquivos originais |
 | `MIGRATION_REPORT_PATH` | `migration_report.json` | Relatório da migração Chroma |
@@ -497,14 +500,17 @@ Todas as rotas, exceto `GET /health`, exigem `Authorization: Bearer <API_TOKEN>`
 | `app/services/chat.py:123` | `ChatService.ask(req)` | Fluxo completo com cache: `_prepare` → `llm.ask` → `_save_cache` → `_save_history` |
 | `app/services/chat.py:139` | `ChatService.stream(req)` | Fluxo streaming sem cache: `_prepare` → `llm.stream` (yield) → `_save_history` |
 | `app/services/chat.py:151` | `ChatService.history(session_id, context_id)` | Consulta mensagens ordenadas por `id` |
-| `app/services/llm.py:17` | `PROMPT_VERSION`, `MARKDOWN_FORMAT_INSTRUCTION` | Constantes que versionam o cache e orientam formatação Markdown estruturada |
-| `app/services/llm.py:24` | `build_prompt(context, question, hits)` | Monta prompt com `system_prompt`, regra "Use APENAS...", diretriz Markdown, `title`/`source_page` dos trechos e pergunta |
-| `app/services/llm.py:48` | `OllamaClient.__init__(settings)` | Cria `httpx.AsyncClient` com `base_url=ollama_host` e `timeout=ollama_timeout_s` |
-| `app/services/llm.py:56` | `OllamaClient._content(payload)` | Extrai `message.content` da resposta do Ollama |
-| `app/services/llm.py:59` | `OllamaClient.ask(prompt, model)` | `POST /api/chat` (`stream=False`), mapeia timeout/HTTP inválido para AppError 504/502 |
-| `app/services/llm.py:78` | `OllamaClient.stream(prompt, model)` | `POST /api/chat` (`stream=True`), faz yield de cada token NDJSON |
-| `app/services/llm.py:103` | `OllamaClient.aclose()` | Fecha o `httpx.AsyncClient` |
-| `app/services/llm.py:107` | `get_llm_client()` | Dependência injetável do cliente Ollama |
+| `app/services/llm.py` | `PROMPT_VERSION`, `MARKDOWN_FORMAT_INSTRUCTION` | Constantes que versionam o cache e orientam formatação Markdown estruturada |
+| `app/services/llm.py` | `prompt_chars_budget(settings)` | Calcula o limite conservador de caracteres do prompt a partir de `num_ctx`, `num_predict` e reserva de 512 tokens |
+| `app/services/llm.py` | `build_prompt(context, question, hits, settings)` | Monta prompt com `system_prompt`, regra "Use APENAS...", diretriz Markdown, `title`/`source_page` e pergunta, limitando trechos ao orçamento (422 se base não couber) |
+| `app/services/llm.py` | `OllamaClient.__init__(settings)` | Cria `httpx.AsyncClient` com `base_url=ollama_host` e `timeout=ollama_timeout_s` |
+| `app/services/llm.py` | `OllamaClient._content(payload)` | Extrai `message.content` da resposta do Ollama |
+| `app/services/llm.py` | `OllamaClient._payload(prompt, model, stream)` | Monta corpo de `/api/chat` com `options` (`num_ctx`, `num_predict`) e `think` |
+| `app/services/llm.py` | `OllamaClient._validate_completion(done_reason, content)` | Exige `done_reason == "stop"` e conteúdo não vazio; falha com AppError 502 caso contrário |
+| `app/services/llm.py` | `OllamaClient.ask(prompt, model)` | `POST /api/chat` (`stream=False`), mapeia timeout/HTTP inválido/conclusão incompleta para AppError 504/502 |
+| `app/services/llm.py` | `OllamaClient.stream(prompt, model)` | `POST /api/chat` (`stream=True`), faz yield de cada token NDJSON e valida `done_reason` ao final |
+| `app/services/llm.py` | `OllamaClient.aclose()` | Fecha o `httpx.AsyncClient` |
+| `app/services/llm.py` | `get_llm_client()` | Dependência injetável do cliente Ollama |
 
 ---
 
@@ -637,6 +643,7 @@ O manual acima descreve o **código atual**, já com as duas changes aplicadas:
 - **Deploy acoplado e reinício obrigatório:** `/chat/ask-stream-sse` mudou para JSON string (BREAKING para clientes externos); reinicie **API e Streamlit juntos**. `get_settings()` usa `@lru_cache` e `app/infra/db.py` cria o `engine` no import, então qualquer alteração em `.env` ou `API_TIMEOUT_S` também exige reinício de ambos.
 - **DDL destrutivo:** proibido fora da fixture `db_session` protegida por `assert_test_database`; operações manuais exigem validação prévia do alvo sem expor credenciais (`AGENTS.md`).
 - **Timeouts:** `OLLAMA_TIMEOUT_S` padrão `900 s` e `API_TIMEOUT_S` padrão `960 s`; mantenha `API_TIMEOUT_S > OLLAMA_TIMEOUT_S`. No streaming, o timeout do `httpx` é por leitura de chunk (não tempo total). Embeddings e Whisper não usam `OLLAMA_TIMEOUT_S`.
-- **Documentos longos (livros):** a LLM recebe apenas `retrieval_k` chunks (padrão 3) de ~1000 caracteres selecionados por similaridade com a pergunta; perguntas globais ("resuma o livro") não são suportadas de forma confiável. Ajuste `retrieval_k`/`chunk_size` por contexto para perguntas pontuais.
+- **Orçamento de geração:** `OLLAMA_NUM_CTX`/`OLLAMA_NUM_PREDICT`/`OLLAMA_THINK` são enviados em `options`/`think` ao `/api/chat`; o prompt RAG é limitado a `(num_ctx - num_predict - 512) * 2,5` caracteres. O padrão do servidor Ollama (`num_ctx=2048`) não é suficiente para contextos com `retrieval_k`/`chunk_size` elevados (ex.: `Suporte GNUCASH`, `k=12`/`6000`); aumente `OLLAMA_NUM_CTX` com cautela quanto à memória/VRAM no host ou reduza esses parâmetros do contexto. Gerações com `done_reason: "length"` ou conteúdo vazio falham com 502 e não são persistidas no histórico nem no cache; a alteração dessas variáveis exige reiniciar API e Streamlit juntos.
+- **Documentos longos (livros):** a LLM recebe apenas `retrieval_k` chunks (padrão 3) de ~1000 caracteres selecionados por similaridade com a pergunta, dentro do orçamento de contexto; perguntas globais ("resuma o livro") não são suportadas de forma confiável. Ajuste `retrieval_k`/`chunk_size` por contexto ou `OLLAMA_NUM_CTX` no ambiente para perguntas pontuais.
 - **Cache:** `ResponseCache` só é consultado em `/chat/ask` (streaming ignora cache); mudanças em documentos incrementam `corpus_version` e alterações no prompt mudam `PROMPT_VERSION`, invalidando entradas antigas.
 - **Capturas da interface:** `chat.png` (chat com resposta Markdown) e `doc.png` (aba Documentos) ilustram o frontend no `README.md`.

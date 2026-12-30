@@ -7,6 +7,8 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import pytest
+from sqlalchemy import select
 
 from app.infra.db import SessionLocal
 from app.services.contexts import seed_contexts
@@ -219,4 +221,185 @@ def test_cache_invalidated_by_prompt_version(monkeypatch, client_with_fakes, fak
     monkeypatch.setattr("app.services.chat.PROMPT_VERSION", "markdown-formatting-v2")
     assert _ask(client_with_fakes).status_code == 200
     assert len(fakes.calls) == 2
+
+
+def test_prompt_respects_budget_for_large_context(client_with_fakes, fakes):
+    from app.config import get_settings
+    from app.services.llm import prompt_chars_budget
+
+    updated = client_with_fakes.put(
+        "/contexts/erp",
+        json={"retrieval_k": 12, "chunk_size": 6000},
+        headers=_auth(),
+    )
+    assert updated.status_code == 200
+    uploaded = client_with_fakes.post(
+        "/docs/upload",
+        json={"title": "Livro longo", "content": "palavra " * 9000, "tags": []},
+        headers=_auth(),
+    )
+    assert uploaded.status_code == 201
+
+    assert _ask(client_with_fakes).status_code == 200
+    prompt = fakes.calls[0]
+    assert len(prompt) <= prompt_chars_budget(get_settings())
+    assert "Pergunta: Como cadastrar cliente?" in prompt
+    assert MARKDOWN_FORMAT_INSTRUCTION in prompt
+
+
+def test_prompt_rejects_insufficient_budget():
+    from app.config import Settings
+    from app.errors import AppError
+    from app.services.llm import build_prompt
+
+    cfg = Settings(
+        _env_file=None,
+        api_token="x",
+        database_url="postgresql://localhost/db",
+        ollama_num_ctx=1024,
+        ollama_num_predict=1,
+    )
+    context = SimpleNamespace(system_prompt="Persona " * 250)
+    with pytest.raises(AppError) as exc:
+        build_prompt(context, "Pergunta?", [], cfg)
+    assert exc.value.status_code == 422
+
+
+def _ollama_client(handler) -> "OllamaClient":
+    from app.config import Settings
+    from app.services.llm import OllamaClient
+
+    settings = Settings(
+        _env_file=None,
+        api_token="x",
+        database_url="postgresql://localhost/db",
+        ollama_host="http://ollama-mock",
+        ollama_num_ctx=16384,
+        ollama_num_predict=1024,
+        ollama_think=True,
+    )
+    client = OllamaClient(settings)
+    client._client = httpx.AsyncClient(
+        base_url=settings.ollama_host,
+        transport=httpx.MockTransport(handler),
+    )
+    return client
+
+
+def test_ollama_client_sends_generation_options():
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured.append(body)
+        if body.get("stream"):
+            lines = [
+                {"message": {"role": "assistant", "content": "res"}},
+                {
+                    "message": {"role": "assistant", "content": "posta"},
+                    "done": True,
+                    "done_reason": "stop",
+                },
+            ]
+            return httpx.Response(
+                200,
+                content="\n".join(json.dumps(item) for item in lines) + "\n",
+            )
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": "resposta"},
+                "done": True,
+                "done_reason": "stop",
+            },
+        )
+
+    client = _ollama_client(handler)
+    assert asyncio.run(client.ask("prompt")) == "resposta"
+    assert asyncio.run(_collect(client.stream("prompt"))) == ["res", "posta"]
+
+    assert len(captured) == 2
+    for payload in captured:
+        assert payload["options"] == {"num_ctx": 16384, "num_predict": 1024}
+        assert payload["think"] is True
+
+
+async def _collect(stream) -> list[str]:
+    return [token async for token in stream]
+
+
+def test_incomplete_ask_returns_502_and_does_not_persist(client_with_fakes, fakes, db_session):
+    from app.infra.models import ChatMessage, ResponseCache
+    from app.services.llm import get_llm_client
+    from apiERP import app
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": "resposta cortada"},
+                "done": True,
+                "done_reason": "length",
+            },
+        )
+
+    app.dependency_overrides[get_llm_client] = lambda: _ollama_client(handler)
+    response = _ask(client_with_fakes)
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Resposta incompleta do modelo"}
+    assert db_session.scalars(select(ChatMessage)).all() == []
+    assert db_session.scalars(select(ResponseCache)).all() == []
+
+    def thinking_only(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": "", "thinking": "raciocinio"},
+                "done": True,
+                "done_reason": "stop",
+            },
+        )
+
+    app.dependency_overrides[get_llm_client] = lambda: _ollama_client(thinking_only)
+    empty = _ask(client_with_fakes)
+    assert empty.status_code == 502
+    assert empty.json() == {"detail": "Resposta incompleta do modelo"}
+    assert db_session.scalars(select(ChatMessage)).all() == []
+    assert db_session.scalars(select(ResponseCache)).all() == []
+
+
+def test_incomplete_stream_fails_without_persisting_history(client_with_fakes, fakes, db_session):
+    from app.errors import AppError
+    from app.infra.models import ChatMessage
+    from app.services.llm import get_llm_client
+    from apiERP import app
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        lines = [
+            {"message": {"role": "assistant", "content": "parcial"}},
+            {
+                "message": {"role": "assistant", "content": ""},
+                "done": True,
+                "done_reason": "length",
+            },
+        ]
+        return httpx.Response(
+            200,
+            content="\n".join(json.dumps(item) for item in lines) + "\n",
+        )
+
+    app.dependency_overrides[get_llm_client] = lambda: _ollama_client(handler)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            for endpoint in ("/chat/ask-stream", "/chat/ask-stream-sse"):
+                with pytest.raises(Exception):
+                    async with ac.stream(
+                        "POST", endpoint, json=_payload(), headers=_auth()
+                    ) as response:
+                        [chunk async for chunk in response.aiter_text()]
+
+    asyncio.run(scenario())
+    assert db_session.scalars(select(ChatMessage)).all() == []
 
